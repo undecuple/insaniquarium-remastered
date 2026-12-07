@@ -9,7 +9,7 @@ calls the game's own functions to do the work.
 ✅ done · 🔧 in progress · 📋 planned. No dates: the order is firm, the timing is not. Gameplay changes stay opt-in;
 display and input improvements may default on.
 
-Status (2026-10-11, version 0.3.0): **phases 1–4 and 6 done, phase 5 partly** (large window, 640x480 or borderless,
+Status (2026-10-21, version 0.4.0; 0.4.1 to 0.4.3 add no new features): **phases 1–4 and 6 done, phase 5 partly** (large window, 640x480 or borderless,
 live switching; Direct3D presenting not started, HD sprites not planned for now). 16 mods: the loader, the mod API, hooks, an overlay on
 every screen, crash containment, safe mode and save backup, plus every feature marked done below. Online co-op works
 through the mod's public server with no setup. Tested under Wine, Proton-GE and the Steam release from the Steam client
