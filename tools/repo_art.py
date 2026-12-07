@@ -13,7 +13,10 @@ The README also has an animated banner, assets/banner-animated.gif: the same ban
 bubbles rising behind the lettering. The fish are drawn here, shape by shape (no game art). It loops without a seam:
 every motion goes round a whole number of times in the loop. --check and --preview cover it too.
 
-Needs numpy and Pillow (nix-shell -p 'python3.withPackages(ps:[ps.numpy ps.pillow])').
+Needs numpy 2.5.4 and Pillow 13.0.0 (PINNED below; Python 3.14), for example
+  nix-shell -p 'python3.withPackages(ps:[ps.numpy ps.pillow])'
+with those versions. Other versions round differently (about 6 % of the pixels change), so the script stops with a message
+instead of painting different bytes. Move the pin and repaint everything together when the tools change.
 The social preview is 1280x640 and under 1 MB; GitHub has no API for it: upload it by hand
 (Settings > General > Social preview). Every mark stays inside a 40 px margin (scaled for the 2x banner).
 """
@@ -24,6 +27,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
+PINNED = {"numpy": "2.5.4", "Pillow": "13.0.0"}   # the tools the tracked images were painted with
 FONT_URL = "https://raw.githubusercontent.com/google/fonts/main/ofl/lilitaone/LilitaOne-Regular.ttf"
 FONT_SHA = "f5b641c45c69d772ee4eda687bc9fda411d5cad6b0b45371491da4580cbc8d59"
 FONT = ROOT / "work" / "fonts" / "LilitaOne-Regular.ttf"
@@ -299,6 +303,10 @@ def save_gif(frames, path):
 
 
 def main():
+    import PIL
+    have = {"numpy": np.__version__, "Pillow": PIL.__version__}
+    if have != PINNED:
+        sys.exit(f"repo_art.py is pinned to {PINNED}, found {have}: other versions paint different bytes (see the docstring)")
     check = "--check" in sys.argv
     dest = ROOT / ("work/art-preview" if "--preview" in sys.argv else "assets")
     dest.mkdir(parents=True, exist_ok=True)
