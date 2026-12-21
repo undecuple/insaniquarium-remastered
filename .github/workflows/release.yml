@@ -38,7 +38,7 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) tools/package.sh
           tools/release-notes.sh "$VERSION"
           cat build/release/SHA256SUMS.txt
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           name: Insaniquarium - Remastered Mod ${{ env.VERSION }}
           body_path: build/release/NOTES.md
