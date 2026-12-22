@@ -34,18 +34,28 @@ Cross-compiles with 32-bit mingw-w64 (`pkgsCross.mingw32` from nixpkgs; `build.s
 isn't on PATH; on Debian/Ubuntu `tools/ci-setup.sh` installs it). Output DLLs are self-contained (static
 libgcc/libstdc++) and reproducible (no link timestamps).
 
-**Releasing:** bump `REMOD_VERSION` and add the changelog entry in `include/version.h`, run `tools/changelog-md.py` (it writes `CHANGELOG.md`), commit, then
-`git tag v<version> && git push origin v<version>`: `.github/workflows/release.yml` builds the zip and publishes a
-GitHub release with the zip, `SHA256SUMS.txt` and that version's changelog. Every push and pull request is built by
-`.github/workflows/build.yml` (the zip is kept as an artifact). By hand: `tools/package.sh` (zip + `SHA256SUMS.txt`
-in `build/release/`), `tools/release-notes.sh <version>` (the release text).
+**Releasing:** pushing a version tag publishes the release at once, so only the maintainer tags, after these steps:
+
+1. Bump `REMOD_VERSION` and add the changelog entry in `include/version.h`, run `tools/changelog-md.py` (it writes
+   `CHANGELOG.md`) and commit both. A changed default also needs a `kDefaultChanges` entry in `core/core.cpp`.
+2. Refresh the status lines (the README's Status table, `docs/ROADMAP.md`, `KNOWN_ISSUES.md`). A new tested version or
+   date there means a test was run; otherwise say what changed since the last tested version.
+3. Merge through a pull request with green CI. Every push and pull request is built by `.github/workflows/build.yml`
+   (the zip is kept as an artifact).
+4. Try that CI-built zip under Proton (`tools/run-wine.sh`, on a copy of the game).
+5. `git tag -a v<version> && git push origin v<version>`: `.github/workflows/release.yml` builds the zip and publishes a
+   GitHub release with the zip, `SHA256SUMS.txt` and that version's changelog.
+6. Download both and check them with `sha256sum -c SHA256SUMS.txt`.
+
+By hand: `tools/package.sh` (zip + `SHA256SUMS.txt` in `build/release/`), `tools/release-notes.sh <version>` (the release
+text).
 
 **Dependency updates:** on GitHub, Dependabot (`.github/dependabot.yml`) opens a pull request each Monday for the
 GitHub Actions (all in one) and the co-op server images in `server/docker-compose.yml` (never a Postgres major version:
 it needs a data migration). Renovate (`renovate.json`; the free Mend Renovate app, installed for the repository) covers
 only what Dependabot can't read: the MinHook and Steamworks.NET versions pinned in `tools/fetch-deps.sh` (`# renovate:`
 comments). The CI image (`node:24-bookworm`) stays put on purpose: it fixes the compiler, so releases stay
-reproducible. Nothing merges itself: the build workflow checks each pull request; try the build in the game before
+reproducible. Check that each new action commit is the one its tag points to. Nothing merges itself: the build workflow checks each pull request; try the build in the game before
 merging. Security alerts for dependencies are switched on in the repository's settings (no file needed).
 
 ## Host tests (no Windows, Wine or game)

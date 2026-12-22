@@ -94,7 +94,7 @@ tools/package.sh           # the release zip, as CI builds it
 - One topic per commit; short, plain, descriptive messages. No tool-generated footers or advertising lines.
 - The pull request says what was run and what was seen. Use the templates in `.github/`.
 - Never add personal paths, user names, tokens or other secrets. Logs and screenshots you attach must have none.
-- If an AI tool helped write the change, say so in the pull request, in one general line.
+- This repository's commits and pull request texts carry no AI-tool attribution lines, whatever a tool offers to add.
 - Workflow changes: actions pinned to commit SHAs, the least permissions, every write scope justified in the pull
   request.
 - Do not create tags or releases. A version tag publishes a release at once, and only the maintainer does that.
