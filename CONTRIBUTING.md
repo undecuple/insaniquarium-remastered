@@ -11,5 +11,10 @@ Thanks for helping with Insaniquarium - Remastered Mod.
   function's signature in a comment, and `tools/signatures.txt` for `tools/check-game.py`.
 - **Gameplay changes** must keep co-op in step: see *Mods and co-op* in DEVELOPING.md.
 - **No game files:** never commit the game's exe, images, sounds or music, or anything extracted from them.
+- **Say where it comes from:** name the source and licence of any code or asset you did not make, and add its row to
+  [NOTICE.md](NOTICE.md). The project's art is drawn by a tracked script (`tools/repo_art.py`), not by a generative model.
+- **Say what you ran:** the pull request says which tests and game runs were done, and which were not.
+- **How a pull request is merged:** if it needs a rebase, the maintainer rebases it on a branch in this repository. Your
+  branch and your fork are never written to or force-pushed.
 
 By contributing you agree that your contribution is licensed under the MIT licence (LICENSE.txt).
