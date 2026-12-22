@@ -14,6 +14,7 @@
 #include "steam.h"
 #include "online.h"
 #include "wordfilter.h"
+#include "slots.h"
 #include <windows.h>
 #include <stdio.h>
 #include <math.h>
@@ -37,7 +38,7 @@ static int port = 27615;
 struct Ev { uint8_t slot, kind; int16_t x, y; uint16_t v; };
 static const unsigned Colors[4] = { 0xffffe040, 0xff40e0ff, 0xffff70c0, 0xff90ff60 };
 enum { EvMove = 1, EvDown, EvUp, EvDbl, EvRDown, EvRUp, EvMDown, EvMUp, EvKeyDown, EvKeyUp, EvChar, EvWheel, EvLeave, EvSpeed };   // EvSpeed: the host's game speed (x = ms per update, y = paused)   // EvLeave: the host's note that a player left (at a lockstep tick)
-struct Peer { SOCKET s = INVALID_SOCKET; uint64_t sid = 0; std::string in, name; int ack = -1; bool used = false; };
+struct Peer { SOCKET s = INVALID_SOCKET; uint64_t sid = 0; std::string in, name; int ack = -1; bool used = false; bool hello = false; DWORD since = 0; };   // hello: said MHello; since: when the slot was given (host)
 enum Net { NetTcp, NetSteam, NetServer };
 static Net net;                              // how the session runs: TCP, Steam (lobby + relayed messages), your own server
 static Peer peers[MaxPlayers];               // host: 1..3 = guests; guest: [0] = the host
@@ -145,7 +146,7 @@ static void Send(Peer& p, uint8_t type, const std::string& payload)
         else { closesocket(p.s); p.s = INVALID_SOCKET; return; }
     }
 }
-static void Broadcast(uint8_t type, const std::string& payload) { for (int i = 1; i < MaxPlayers; i++) if (peers[i].used) Send(peers[i], type, payload); }
+static void Broadcast(uint8_t type, const std::string& payload) { for (int i = 1; i < MaxPlayers; i++) if (peers[i].used && slots::InGame(peers[i].hello)) Send(peers[i], type, payload); }
 template <typename T> static void Put(std::string& s, T v) { s.append((const char*)&v, sizeof v); }
 template <typename T> static T Get(const std::string& s, size_t& o) { T v{}; if (o + sizeof v <= s.size()) memcpy(&v, s.data() + o, sizeof v); o += sizeof v; return v; }
 // the rest of a message from offset o (empty when a short message left o past its end: substr would throw)
@@ -691,6 +692,19 @@ static void ProcessInput(int i)
     }
 }
 
+// the host gives up a slot whose holder has not said hello in time (idle connections must not fill the game)
+static void DropSilentPeers()
+{
+    if (!host) return;
+    for (int i = 1; i < MaxPlayers; i++)
+    {
+        Peer& p = peers[i];
+        if (!p.used || p.hello || !slots::HelloOverdue(GetTickCount(), p.since)) continue;
+        Log("slot %d: no hello in %u ms, given up", i, (unsigned)slots::HelloWaitMs);
+        if (p.s != INVALID_SOCKET) closesocket(p.s);
+        p = Peer();
+    }
+}
 static void AutoRefreshList();
 static void Poll()
 {
@@ -712,12 +726,13 @@ static void Poll()
             int slot = -1;
             for (int i = 0; i < MaxPlayers; i++) if (peers[i].used && peers[i].sid == from) slot = i;
             if (slot < 0 && host && (state == Lobby || state == Playing))
-                for (int i = 1; i < MaxPlayers; i++) if (!peers[i].used) { slot = i; peers[i] = Peer(); peers[i].used = true; peers[i].sid = from; break; }
+                for (int i = 1; i < MaxPlayers; i++) if (!peers[i].used) { slot = i; peers[i] = Peer(); peers[i].used = true; peers[i].sid = from; peers[i].since = GetTickCount(); break; }
             if (slot < 0) continue;
             peers[slot].in += data;
             ProcessInput(slot);
             if (state == Off) return;
         }
+        DropSilentPeers();   // after the reading: a hello already received counts
         return;
     }
     if (host && listener != INVALID_SOCKET)
@@ -728,10 +743,11 @@ static void Poll()
             int slot = -1;
             for (int i = 1; i < MaxPlayers; i++) if (!peers[i].used) { slot = i; break; }
             if (slot < 0) { Peer t; t.s = s; Send(t, MRefuse, "the game is full"); closesocket(s); }
-            else { SetNonBlocking(s); peers[slot].s = s; peers[slot].used = true; peers[slot].in.clear(); }
+            else { SetNonBlocking(s); peers[slot] = Peer(); peers[slot].s = s; peers[slot].used = true; peers[slot].in.clear(); peers[slot].since = GetTickCount(); }
         }
     }
     for (int i = 0; i < MaxPlayers; i++) if (peers[i].used) PollPeer(i);
+    DropSilentPeers();   // after the reading: a hello already waiting in the socket counts
 }
 
 static void Handle(int from, uint8_t type, const std::string& m)
@@ -739,6 +755,15 @@ static void Handle(int from, uint8_t type, const std::string& m)
     size_t o = 0;
     if (host)
     {
+        if (from > 0 && !peers[from].hello && type == MRejoin)
+        {   // back after the host dropped it (away longer than the grace): it must join again, with a hello
+            Send(peers[from], MRefuse, "You were away too long: join the game again");
+            Log("slot %d: a rejoin without a hello: refused", from);
+            if (peers[from].s != INVALID_SOCKET) closesocket(peers[from].s);
+            peers[from] = Peer();
+            return;
+        }
+        if (from > 0 && !slots::MayHandle(peers[from].hello, type, MHello)) return;   // nothing counts before the hello
         switch (type)
         {
             case MHello:
@@ -752,7 +777,7 @@ static void Handle(int from, uint8_t type, const std::string& m)
                     closesocket(peers[from].s); peers[from] = Peer();
                     return;
                 }
-                names[from] = name;
+                names[from] = name; peers[from].hello = true;
                 std::string w; Put<uint8_t>(w, (uint8_t)from);
                 Send(peers[from], MWelcome, w);
                 SendLobby();
@@ -1102,7 +1127,7 @@ static void __fastcall UpdateFrames(void* app, void*)
     if (host)
     {
         int minAck = tick;
-        for (int i = 1; i < MaxPlayers; i++) if (peers[i].used && peers[i].ack + 1 < minAck) minAck = peers[i].ack + 1;
+        for (int i = 1; i < MaxPlayers; i++) if (peers[i].used && slots::InGame(peers[i].hello) && peers[i].ack + 1 < minAck) minAck = peers[i].ack + 1;
         while (nextBundle <= tick + Delay && nextBundle - minAck < MaxAhead)
         {
             std::string s; Put<int32_t>(s, nextBundle);

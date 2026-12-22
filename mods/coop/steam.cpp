@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include "steam.h"
+#include "slots.h"
 #include "version.h"
 
 namespace steam {
@@ -70,6 +71,7 @@ F(SteamAPICall, SteamAPI_ISteamMatchmaking_JoinLobby, void*, uint64_t)
 F(void, SteamAPI_ISteamMatchmaking_LeaveLobby, void*, uint64_t)
 F(uint64_t, SteamAPI_ISteamMatchmaking_GetLobbyOwner, void*, uint64_t)
 F(int, SteamAPI_ISteamMatchmaking_GetNumLobbyMembers, void*, uint64_t)
+F(uint64_t, SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex, void*, uint64_t, int)
 F(bool, SteamAPI_ISteamMatchmaking_SetLobbyJoinable, void*, uint64_t, bool)
 F(uint64_t, SteamAPI_ISteamUser_GetSteamID, void*)
 F(const char*, SteamAPI_ISteamFriends_GetPersonaName, void*)
@@ -237,6 +239,18 @@ std::string Search(const std::string& modsDir)
     return best;
 }
 
+// is this Steam account in our lobby right now? (the host's slots and the session requests go to lobby members only)
+bool IsMember(uint64_t user)
+{
+    if (!running || !lobby || !mm) return false;
+    int n = SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(mm, lobby);
+    for (int i = 0; i < n; i++) if (SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(mm, lobby, i) == user) return true;
+    return false;
+}
+slots::Held held;   // messages from accounts that are not (yet) in the lobby
+struct PendingSession { Identity who; uint32_t since; };
+std::vector<PendingSession> pendingSessions;   // session requests from accounts not (yet) in the lobby
+
 Identity Id(uint64_t sid) { Identity i{}; SteamAPI_SteamNetworkingIdentity_SetSteamID(&i, sid); return i; }
 
 const char Digits[] = "0123456789abcdefghjkmnpqrstuvwxyz";   // 33 symbols, no i, l or o
@@ -284,6 +298,7 @@ bool Start(const Events& events, std::string& error, const std::string& hint)
         && Load(SteamAPI_ISteamMatchmaking_LeaveLobby, "SteamAPI_ISteamMatchmaking_LeaveLobby")
         && Load(SteamAPI_ISteamMatchmaking_GetLobbyOwner, "SteamAPI_ISteamMatchmaking_GetLobbyOwner")
         && Load(SteamAPI_ISteamMatchmaking_GetNumLobbyMembers, "SteamAPI_ISteamMatchmaking_GetNumLobbyMembers")
+        && Load(SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex, "SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex")
         && Load(SteamAPI_ISteamMatchmaking_SetLobbyJoinable, "SteamAPI_ISteamMatchmaking_SetLobbyJoinable")
         && Load(SteamAPI_ISteamUser_GetSteamID, "SteamAPI_ISteamUser_GetSteamID")
         && Load(SteamAPI_ISteamFriends_GetPersonaName, "SteamAPI_ISteamFriends_GetPersonaName")
@@ -328,6 +343,14 @@ void Frame()
 {
     if (!running) return;
     SteamAPI_ManualDispatch_RunFrame(pipe);
+    for (size_t i = 0; i < pendingSessions.size();)   // accept when the lobby shows the account; give up after a few seconds
+    {
+        uint32_t age = GetTickCount() - pendingSessions[i].since;
+        if (IsMember(SteamAPI_SteamNetworkingIdentity_GetSteamID(&pendingSessions[i].who)))
+        { SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(net, &pendingSessions[i].who); pendingSessions.erase(pendingSessions.begin() + i); }
+        else if (age > slots::HoldMs) pendingSessions.erase(pendingSessions.begin() + i);
+        else ++i;
+    }
     CallbackMsg cb;
     while (SteamAPI_ManualDispatch_GetNextCallback(pipe, &cb))
     {
@@ -392,7 +415,16 @@ void Frame()
         {
             // a player of our lobby wants to talk: accept (lobby members only)
             auto* s = reinterpret_cast<SessionRequest*>(cb.param);
-            SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(net, &s->remote);
+            // a request may come a moment before our view of the lobby shows the sender: it waits a few seconds (Frame); an account that never joins the lobby never gets a session
+            if (IsMember(SteamAPI_SteamNetworkingIdentity_GetSteamID(&s->remote)))
+                SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(net, &s->remote);
+            else
+            {
+                uint64_t who = SteamAPI_SteamNetworkingIdentity_GetSteamID(&s->remote);
+                bool known = false;
+                for (auto& q : pendingSessions) known = known || SteamAPI_SteamNetworkingIdentity_GetSteamID(&q.who) == who;
+                if (!known && pendingSessions.size() < 16) pendingSessions.push_back({ s->remote, GetTickCount() });
+            }
         }
         SteamAPI_ManualDispatch_FreeLastCallback(pipe);
     }
@@ -417,7 +449,7 @@ void Refresh(const std::string& tag)
 
 const std::vector<Lobby>& Lobbies() { return lobbies; }
 void Join(uint64_t l) { if (running) joinCall = SteamAPI_ISteamMatchmaking_JoinLobby(mm, l); }
-void Leave() { if (running && lobby) SteamAPI_ISteamMatchmaking_LeaveLobby(mm, lobby); lobby = 0; }
+void Leave() { if (running && lobby) SteamAPI_ISteamMatchmaking_LeaveLobby(mm, lobby); lobby = 0; held.Clear(); pendingSessions.clear(); }
 uint64_t CurrentLobby() { return lobby; }
 void SetJoinable(bool on) { if (running && lobby) SteamAPI_ISteamMatchmaking_SetLobbyJoinable(mm, lobby, on); }
 
@@ -454,15 +486,25 @@ bool Send(uint64_t to, const std::string& data)
 bool Receive(uint64_t& from, std::string& data)
 {
     if (!running) return false;
-    void* msg = nullptr;
-    if (SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(net, 0, &msg, 1) < 1 || !msg) return false;
-    // SteamNetworkingMessage_t: m_pData, m_cbSize, m_conn, m_identityPeer...
-    uint8_t* m = static_cast<uint8_t*>(msg);
-    const void* p = *reinterpret_cast<void**>(m);
-    int size = *reinterpret_cast<int*>(m + 4);
-    from = SteamAPI_SteamNetworkingIdentity_GetSteamID(reinterpret_cast<Identity*>(m + 12));
-    data.assign(static_cast<const char*>(p), size);
-    SteamAPI_SteamNetworkingMessage_t_Release(msg);
-    return true;
+    uint32_t now = GetTickCount();
+    if (held.Take(now, IsMember, from, data)) return true;   // held back earlier, its sender is in the lobby now
+    for (;;)
+    {
+        void* msg = nullptr;
+        if (SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(net, 0, &msg, 1) < 1 || !msg) return false;
+        // SteamNetworkingMessage_t: m_pData, m_cbSize, m_conn, m_identityPeer...
+        uint8_t* m = static_cast<uint8_t*>(msg);
+        const void* p = *reinterpret_cast<void**>(m);
+        int size = *reinterpret_cast<int*>(m + 4);
+        uint64_t sender = SteamAPI_SteamNetworkingIdentity_GetSteamID(reinterpret_cast<Identity*>(m + 12));
+        bool member = IsMember(sender);
+        std::string body(static_cast<const char*>(p), size > 0 && size <= 65536 ? size : 0);
+        SteamAPI_SteamNetworkingMessage_t_Release(msg);
+        if (body.empty()) continue;
+        // a member whose earlier messages are still held: keep the order, this one goes behind them
+        if (!member || held.CountFrom(sender)) held.Add(sender, body, now);   // a non-member's is dropped if it never joins
+        else { from = sender; data = body; return true; }
+        if (held.Take(now, IsMember, from, data)) return true;
+    }
 }
 }  // namespace steam
